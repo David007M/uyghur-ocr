@@ -41,6 +41,25 @@ async function loadPdfjs() {
   return pdfjsPromise;
 }
 
+/**
+ * Where pdf.js finds its run-time data, served by scripts/pdfjs-assets.mjs.
+ * Without `wasmUrl` pdf.js cannot decode JPEG 2000 or JBIG2 images and
+ * renders those pages white, with no error: every page of a book saved from
+ * macOS Preview came out blank.
+ *
+ * @param {string} version  pdf.js's own version, which names the folder
+ */
+export function assetUrls(version, base = import.meta.env?.BASE_URL ?? '/') {
+  const root = `${base.endsWith('/') ? base : `${base}/`}pdfjs/${version}/`;
+  return {
+    wasmUrl: `${root}wasm/`,
+    cMapUrl: `${root}cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${root}standard_fonts/`,
+    iccUrl: `${root}iccs/`,
+  };
+}
+
 /** @param {File | Blob | {name?: string, type?: string}} file */
 export function isPdfFile(file) {
   return file?.type === 'application/pdf' || /\.pdf$/i.test(file?.name ?? '');
@@ -63,7 +82,7 @@ export function isPdfFile(file) {
 export async function openPdf(file) {
   const pdfjs = await loadPdfjs();
   const data = new Uint8Array(await file.arrayBuffer());
-  const task = pdfjs.getDocument({ data });
+  const task = pdfjs.getDocument({ data, ...assetUrls(pdfjs.version) });
   const doc = await task.promise;
 
   if (doc.numPages > MAX_PDF_PAGES) {
