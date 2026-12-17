@@ -6,6 +6,7 @@ import {
   MessageCircle, Send, RotateCcw, Contrast, ChevronDown, Scan, Coffee,
   Wand2, SlidersHorizontal, Sparkle, AlertTriangle, ScanText,
   ChevronLeft, ChevronRight, WifiOff, FileUp, FileDown, PencilLine, Undo2, Undo, Redo, CircleHelp,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { convertScript, scriptOf } from './utils/scriptConverter';
 import { preprocessImage, downscaleToDataUrl, PRESET_LABELS, PRESETS } from './preprocess';
@@ -27,7 +28,8 @@ import {
 } from './storage/history';
 import FileUpload from './components/FileUpload';
 import CorrectionPanel from './components/CorrectionPanel';
-import ImlaSpellPanel from './components/ImlaSpellPanel';
+import ImlaSpellPanel, { useImlaSpellCheck } from './components/ImlaSpellPanel';
+import ExtractedTextView from './components/ExtractedTextView';
 import { ReadingFormatControl, ReadingPreview } from './components/ReadingFormat';
 import Guide from './components/Guide';
 import { formatForReading } from './reading/format';
@@ -262,6 +264,27 @@ function App() {
     setEditHistory((prev) => ({ ...prev, [target.id]: recordEdit(prev[target.id], before, { kind: 'check' }) }));
     patchPage(index, { text: value });
   }, [patchPage]);
+
+  // Imla spelling check. Its state lives here, not in the panel, so the panel
+  // keeps its results when it moves into the side-by-side comparison layout.
+  /** Show the Imla results next to the page image once there are any. */
+  const [preferSideBySide, setPreferSideBySide] = useState(true);
+  /** In that layout, what the file side shows: the original file or the extracted text. */
+  const [compareView, setCompareView] = useState('original');
+  const imlaCheck = useImlaSpellCheck({
+    pages,
+    activePage,
+    onApplyToPage: setPageText,
+    // Words corrected in the side-by-side editor are re-checked as you go.
+    liveCheck: preferSideBySide && compareView === 'text',
+  });
+  const compareLayout = hasDocument && imlaCheck.hasResults && preferSideBySide;
+  const showExtractedText = compareLayout && compareView === 'text';
+  /** A misspelled word clicked in the list: select it in the side editor. */
+  const pickWord = useCallback((group) => {
+    if (!group.pages.includes(activePage)) setActivePage(group.pages[0]);
+    imlaCheck.setFocus({ word: group.normalized, from: 'pick', n: Date.now() });
+  }, [activePage, imlaCheck]);
 
   const pageHistory = page ? editHistory[page.id] : undefined;
   const stepEdit = useCallback((direction) => {
@@ -1193,7 +1216,7 @@ function App() {
         ref={mainContentRef}
         className={`flex-1 py-12 px-4 relative ${darkMode ? 'bg-black' : 'bg-slate-50'}`}
       >
-        <div className="max-w-4xl mx-auto">
+        <div className={`${compareLayout ? 'max-w-7xl' : 'max-w-4xl'} mx-auto transition-[max-width] duration-300`}>
           {/* Section Header */}
           <div className="text-center mb-8">
             <h2 className={`text-2xl md:text-3xl font-bold mb-2 ${textClass}`}>
@@ -1227,14 +1250,23 @@ function App() {
             </div>
           </div>
 
-          {/* Upload Area */}
+          {/* Upload Area. After an Imla spelling check it shares a row with
+              the check's results, so the page image and the misspelled words
+              can be compared side by side (stacked again on narrow screens).
+              The wrapper is always there, so switching layout never remounts
+              the upload card. */}
+          <div
+            className={compareLayout ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start mb-6' : ''}
+            data-testid="compare-layout"
+            data-layout={compareLayout ? 'side-by-side' : 'stacked'}
+          >
           <div
             ref={dropZoneRef}
             onDragEnter={handleDragEnter}
             onDragLeave={handleDragLeave}
             onDragOver={handleDragOver}
             onDrop={handleDrop}
-            className={`rounded-3xl p-6 mb-6 border backdrop-blur-xl transition-all duration-300 ${cardClass} ${
+            className={`rounded-3xl p-6 border backdrop-blur-xl transition-all duration-300 ${compareLayout ? 'min-w-0' : 'mb-6'} ${cardClass} ${
               isDragging ? 'border-indigo-500 bg-indigo-500/10 scale-[1.02]' : ''
             }`}
           >
@@ -1449,13 +1481,127 @@ function App() {
                   </div>
                 )}
 
+                {/* In the side-by-side layout, switch this side between the
+                    original file and the extracted text, to check the flagged
+                    words against either. */}
+                {compareLayout && (
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div
+                      className={`flex items-center gap-0.5 rounded-xl p-1 ${darkMode ? 'bg-black/40 border border-white/10' : 'bg-slate-100 border border-slate-200'}`}
+                      role="tablist"
+                      aria-label="Compare the spelling results with"
+                    >
+                      {[
+                        { id: 'original', icon: <ImageIcon className="w-4 h-4" />, ug: 'ئەسلى ھۆججەت', en: 'Original file' },
+                        { id: 'text', icon: <FileText className="w-4 h-4" />, ug: 'ئېلىنغان تېكىست', en: 'Extracted text' },
+                      ].map(({ id, icon, ug, en }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={compareView === id}
+                          onClick={() => setCompareView(id)}
+                          className={`px-3 py-1.5 rounded-lg text-sm flex items-center gap-2 transition-colors ${
+                            compareView === id
+                              ? 'bg-indigo-600 text-white shadow'
+                              : darkMode ? 'text-gray-300 hover:bg-white/10' : 'text-slate-600 hover:bg-white'
+                          }`}
+                        >
+                          {icon}
+                          <span className="uyghur-text">{ug}</span>
+                          <span className="text-xs opacity-75">{en}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {showExtractedText ? (
+                  <div className="space-y-3">
+                    {/* The edit bar of the editor below, compact: the same
+                        page text, the same Undo history. */}
+                    <div className={`rounded-2xl border px-4 py-3 ${darkMode ? 'bg-black/30 border-white/10' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className={`flex items-center gap-2.5 ${textClass}`}>
+                          <span className="w-8 h-8 rounded-xl bg-indigo-500/15 flex items-center justify-center shrink-0">
+                            <PencilLine className="w-4 h-4 text-indigo-400" />
+                          </span>
+                          <span className="flex flex-col leading-tight">
+                            <span className="uyghur-text text-sm font-semibold">{EDIT_LABELS_UG.edit}</span>
+                            <span className={`text-[11px] ${textMutedClass}`}>
+                              <span className="uyghur-text">{EDIT_LABELS_UG.hint}</span> · Edit
+                            </span>
+                          </span>
+                          {isEdited && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/15 text-amber-400">
+                              <span className="uyghur-text">{EDIT_LABELS_UG.edited}</span> · edited
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => stepEdit(-1)}
+                            disabled={!canUndo(pageHistory)}
+                            className={`p-2 rounded-lg border disabled:opacity-40 disabled:cursor-not-allowed ${iconButtonClass} ${darkMode ? 'border-white/10' : 'border-slate-200'}`}
+                            title="Undo the last change"
+                            aria-label="Undo"
+                          >
+                            <Undo className="w-4 h-4 rtl:-scale-x-100" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => stepEdit(1)}
+                            disabled={!canRedo(pageHistory)}
+                            className={`p-2 rounded-lg border disabled:opacity-40 disabled:cursor-not-allowed ${iconButtonClass} ${darkMode ? 'border-white/10' : 'border-slate-200'}`}
+                            title="Redo"
+                            aria-label="Redo"
+                          >
+                            <Redo className="w-4 h-4 rtl:-scale-x-100" />
+                          </button>
+                          {isEdited && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm('Discard your edits on this page and restore the recognised text?')) {
+                                  setText(ocrResult.text, 'restore');
+                                }
+                              }}
+                              className={`p-2 rounded-lg border ${iconButtonClass} ${darkMode ? 'border-white/10' : 'border-slate-200'}`}
+                              title="Restore the text as it was recognised"
+                              aria-label="Restore"
+                            >
+                              <Undo2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p dir="ltr" className={`mt-2 text-[11px] ${textMutedClass}`}>
+                        {imlaCheck.activePageIssues.length > 0
+                          ? `${imlaCheck.activePageIssues.length} flagged on ${isMultiPage ? `page ${activePage + 1}` : 'this page'}. `
+                          : 'Nothing flagged on this page. '}
+                        Click a red word in the list to select it here, then type the correction. Corrected words are re-checked with Imla as you type.
+                      </p>
+                    </div>
+                    <ExtractedTextView
+                      text={text}
+                      onChange={(value) => setText(value, 'typing')}
+                      issues={imlaCheck.activePageIssues}
+                      focus={imlaCheck.focus}
+                      onFocus={(word) => imlaCheck.setFocus({ word, from: 'text' })}
+                      darkMode={darkMode}
+                      placeholder={isMultiPage ? `Page ${activePage + 1} has not been read yet.` : undefined}
+                    />
+                  </div>
+                ) : (
+                  <>
                 {/* Image Preview */}
                 <div className="relative overflow-hidden rounded-2xl">
                   {image ? (
                     <img
                       src={showPreprocessedPreview && preprocessInfo ? preprocessInfo.dataUrl : image}
                       alt="Uploaded"
-                      className="w-full max-h-[350px] object-contain rounded-xl"
+                      className={`w-full ${compareLayout ? 'max-h-[75vh]' : 'max-h-[350px]'} object-contain rounded-xl`}
                       style={showPreprocessedPreview && preprocessInfo ? undefined : {
                         filter: `brightness(${imageAdjustments.brightness}%) contrast(${imageAdjustments.contrast}%)`,
                         transform: `rotate(${imageAdjustments.rotation}deg)`
@@ -1484,6 +1630,8 @@ function App() {
                     </span>
                   )}
                 </div>
+                  </>
+                )}
 
                 {/* What preprocessing did — shown after a run so the result is
                     explainable rather than magic. */}
@@ -1587,6 +1735,23 @@ function App() {
                 )}
               </div>
             )}
+          </div>
+
+          {compareLayout && (
+            <div className="min-w-0 lg:sticky lg:top-4">
+              <ImlaSpellPanel
+                check={imlaCheck}
+                pages={pages}
+                activePage={activePage}
+                darkMode={darkMode}
+                disabled={isProcessing}
+                onGoToPage={setActivePage}
+                sideBySide
+                onToggleLayout={() => setPreferSideBySide(false)}
+                onPickWord={showExtractedText ? pickWord : undefined}
+              />
+            </div>
+          )}
           </div>
 
           {/* Result Area */}
@@ -1745,14 +1910,15 @@ function App() {
 
               {/* Spelling check against Imla's full dictionary. On a button
                   press only, because it sends the words to imla.idirak.com. */}
-              {pages.some((p) => (p.text ?? '').trim()) && (
+              {!compareLayout && pages.some((p) => (p.text ?? '').trim()) && (
                 <ImlaSpellPanel
+                  check={imlaCheck}
                   pages={pages}
                   activePage={activePage}
                   darkMode={darkMode}
                   disabled={isProcessing}
-                  onApplyToPage={setPageText}
                   onGoToPage={setActivePage}
+                  onToggleLayout={imlaCheck.hasResults ? () => setPreferSideBySide(true) : undefined}
                 />
               )}
 
